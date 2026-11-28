@@ -1,16 +1,25 @@
-import streamlit as st
-import pandas as pd
-import numpy as np
-import plotly.graph_objects as go
-import matplotlib.pyplot as plt
-from scipy.interpolate import interp1d
+import hashlib
 import io
-import tempfile
 import os
-from fpdf import FPDF
+import tempfile
 from datetime import datetime
 
+from fpdf import FPDF
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+from scipy.interpolate import interp1d
+import streamlit as st
+
 st.set_page_config(page_title="Relatório UV-Vis IFES", layout="wide")
+
+
+def file_md5(file):
+    file.seek(0)
+    h = hashlib.md5(file.read()).hexdigest()
+    file.seek(0)
+    return h
 
 
 def load_data(file):
@@ -59,7 +68,13 @@ def build_comparison_plot_png(df_target, df_ref, ref_name, nm_min, nm_max, r_val
         linestyle="--",
         linewidth=1.5,
     )
-    ax.axvspan(nm_min, nm_max, color="#ff7f0e", alpha=0.15, label=f"Janela ({int(nm_min)}-{int(nm_max)} nm)")
+    ax.axvspan(
+        nm_min,
+        nm_max,
+        color="#ff7f0e",
+        alpha=0.15,
+        label=f"Janela ({int(nm_min)}-{int(nm_max)} nm)",
+    )
 
     ax.set_title(f"Amostra vs. {ref_name} | r = {r_val:.4f}", fontsize=10)
     ax.set_xlabel("Comprimento de onda (nm)", fontsize=9)
@@ -92,16 +107,18 @@ def generate_pdf(results_df, target_name, user_comments, plot_images):
 
     pdf.set_font("Arial", "B", 11)
     pdf.set_fill_color(230, 230, 230)
-    pdf.cell(80, 10, "Referencia", border=1, fill=True)
-    pdf.cell(55, 10, "Janela (nm)", border=1, fill=True)
-    pdf.cell(45, 10, "Correlacao (r)", border=1, fill=True)
+    pdf.cell(70, 10, "Referencia", border=1, fill=True)
+    pdf.cell(45, 10, "Janela (nm)", border=1, fill=True)
+    pdf.cell(35, 10, "Correlacao (r)", border=1, fill=True)
+    pdf.cell(40, 10, "Dif. Max (Abs)", border=1, fill=True)
     pdf.ln()
 
     pdf.set_font("Arial", size=10)
     for _, row in results_df.iterrows():
-        pdf.cell(80, 10, str(row["Arquivo"])[:40], border=1)
-        pdf.cell(55, 10, str(row["Janela (nm)"]), border=1)
-        pdf.cell(45, 10, str(row["Correlação"]), border=1)
+        pdf.cell(70, 10, str(row["Arquivo"])[:35], border=1)
+        pdf.cell(45, 10, str(row["Janela (nm)"]), border=1)
+        pdf.cell(35, 10, str(row["Correlação"]), border=1)
+        pdf.cell(40, 10, str(row["Dif. Máx (Abs)"]), border=1)
         pdf.ln()
 
     if user_comments:
@@ -114,7 +131,13 @@ def generate_pdf(results_df, target_name, user_comments, plot_images):
     for img_bytes in plot_images:
         pdf.add_page()
         pdf.set_font("Arial", "B", 12)
-        pdf.cell(190, 10, "Comparativo Espectral: Amostra vs. Referencia", ln=True, align="C")
+        pdf.cell(
+            190,
+            10,
+            "Comparativo Espectral: Amostra vs. Referencia",
+            ln=True,
+            align="C",
+        )
         pdf.ln(4)
 
         with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp:
@@ -144,6 +167,7 @@ user_notes = st.sidebar.text_area("Notas do Relatório:")
 
 if target_file and reference_files:
     try:
+        target_hash = file_md5(target_file)
         df_target_full = load_data(target_file)
         results = []
         plot_images = []
@@ -153,12 +177,18 @@ if target_file and reference_files:
             go.Scatter(
                 x=df_target_full["nm"],
                 y=df_target_full["abs"],
-                name="AMOSTRA",
+                name=f"AMOSTRA ({target_file.name})",
                 line=dict(width=3, color="black"),
             )
         )
 
         for ref_file in reference_files:
+            if file_md5(ref_file) == target_hash:
+                st.warning(
+                    f"⚠️ O arquivo '{ref_file.name}' é idêntico à Amostra Alvo e foi ignorado."
+                )
+                continue
+
             df_ref = load_data(ref_file)
             active_ref = df_ref[df_ref["abs"] > threshold]
             if not active_ref.empty:
@@ -173,6 +203,11 @@ if target_file and reference_files:
                         df_ref["nm"], df_ref["abs"], bounds_error=False, fill_value=0
                     )
                     abs_ref_aligned = f_interp(df_target_window["nm"])
+                    diff_max = float(
+                        np.max(
+                            np.abs(df_target_window["abs"].values - abs_ref_aligned)
+                        )
+                    )
 
                     if (
                         np.std(df_target_window["abs"]) > 0
@@ -191,6 +226,7 @@ if target_file and reference_files:
                             "Correlação": round(correlation, 4)
                             if not np.isnan(correlation)
                             else None,
+                            "Dif. Máx (Abs)": round(diff_max, 5),
                         }
                     )
 
@@ -210,8 +246,7 @@ if target_file and reference_files:
                             x=df_ref["nm"],
                             y=df_ref["abs"],
                             name=f"Ref: {ref_file.name}",
-                            opacity=0.5,
-                            visible="legendonly",
+                            opacity=0.6,
                         )
                     )
 
@@ -221,7 +256,9 @@ if target_file and reference_files:
                 by="Correlação", ascending=False, na_position="last"
             )
         else:
-            res_df = pd.DataFrame(columns=["Arquivo", "Janela (nm)", "Correlação"])
+            res_df = pd.DataFrame(
+                columns=["Arquivo", "Janela (nm)", "Correlação", "Dif. Máx (Abs)"]
+            )
 
         with col1:
             fig.update_layout(xaxis_title="nm", yaxis_title="Abs", hovermode="x unified")
