@@ -50,8 +50,8 @@ def load_data(file):
         raise Exception(f"Erro ao processar {file.name}: {e}")
 
 
-def build_comparison_plot_png(df_target, df_ref, ref_name, nm_min, nm_max, r_val):
-    fig, ax = plt.subplots(figsize=(7.5, 3.8), dpi=150)
+def build_comparison_plot_png(df_target, df_ref, ref_name, r_val):
+    fig, ax = plt.subplots(figsize=(7.5, 3.6), dpi=150)
 
     ax.plot(
         df_target["nm"],
@@ -67,13 +67,6 @@ def build_comparison_plot_png(df_target, df_ref, ref_name, nm_min, nm_max, r_val
         color="#1f77b4",
         linestyle="--",
         linewidth=1.5,
-    )
-    ax.axvspan(
-        nm_min,
-        nm_max,
-        color="#ff7f0e",
-        alpha=0.15,
-        label=f"Janela ({int(nm_min)}-{int(nm_max)} nm)",
     )
 
     ax.set_title(f"Amostra vs. {ref_name} | r = {r_val:.4f}", fontsize=10)
@@ -100,10 +93,10 @@ def generate_pdf(results_df, target_name, user_comments, plot_images):
     pdf.set_font("Arial", "I", 12)
     pdf.cell(190, 10, "Relatorio de Analise Espectroscopica UV-Vis", ln=True, align="C")
     pdf.set_font("Arial", size=10)
-    pdf.ln(8)
+    pdf.ln(6)
     pdf.cell(100, 7, f"Data: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}", ln=True)
     pdf.cell(100, 7, f"Amostra: {target_name}", ln=True)
-    pdf.ln(8)
+    pdf.ln(6)
 
     pdf.set_font("Arial", "B", 11)
     pdf.set_fill_color(230, 230, 230)
@@ -121,15 +114,8 @@ def generate_pdf(results_df, target_name, user_comments, plot_images):
         pdf.cell(40, 10, str(row["Dif. Máx (Abs)"]), border=1)
         pdf.ln()
 
-    if user_comments:
+    if plot_images:
         pdf.ln(8)
-        pdf.set_font("Arial", "B", 12)
-        pdf.cell(190, 10, "Conclusoes:", ln=True)
-        pdf.set_font("Arial", size=11)
-        pdf.multi_cell(190, 8, user_comments)
-
-    for img_bytes in plot_images:
-        pdf.add_page()
         pdf.set_font("Arial", "B", 12)
         pdf.cell(
             190,
@@ -138,17 +124,28 @@ def generate_pdf(results_df, target_name, user_comments, plot_images):
             ln=True,
             align="C",
         )
-        pdf.ln(4)
+        pdf.ln(2)
 
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp:
-            tmp.write(img_bytes)
-            tmp_path = tmp.name
+        for img_bytes in plot_images:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp:
+                tmp.write(img_bytes)
+                tmp_path = tmp.name
 
-        try:
-            pdf.image(tmp_path, x=10, w=190)
-        finally:
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
+            try:
+                if pdf.get_y() > 195:
+                    pdf.add_page()
+                pdf.image(tmp_path, x=15, w=180)
+                pdf.ln(4)
+            finally:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+
+    if user_comments:
+        pdf.ln(6)
+        pdf.set_font("Arial", "B", 12)
+        pdf.cell(190, 10, "Conclusoes:", ln=True)
+        pdf.set_font("Arial", size=11)
+        pdf.multi_cell(190, 8, user_comments)
 
     pdf.ln(10)
     pdf.set_font("Arial", "B", 10)
@@ -235,8 +232,6 @@ if target_file and reference_files:
                             df_target_full,
                             df_ref,
                             ref_file.name,
-                            nm_min,
-                            nm_max,
                             correlation,
                         )
                         plot_images.append(img_png)
