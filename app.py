@@ -80,18 +80,7 @@ def load_data(file, auto_convert_log_eps=False):
         raise Exception(f"Erro ao processar {file.name}: {e}")
 
 
-def align_max_wavelength(df_target, df_ref):
-    # Desloca o comprimento de onda da referência para que seu valor máximo coincida
-    # com o comprimento de onda máximo da amostra alvo.
-    nm_target_max = float(df_target["nm"].max())
-    nm_ref_max = float(df_ref["nm"].max())
-    shift = nm_target_max - nm_ref_max
-    df_ref_shifted = df_ref.copy()
-    df_ref_shifted["nm"] = df_ref_shifted["nm"] + shift
-    return df_ref_shifted
-
-
-def build_single_plot_png(df_target, aligned_refs):
+def build_single_plot_png(df_target, refs_list):
     fig, ax = plt.subplots(figsize=(7.5, 3.6), dpi=150)
 
     ax.plot(
@@ -102,10 +91,10 @@ def build_single_plot_png(df_target, aligned_refs):
         linewidth=1.8,
     )
 
-    for ref_name, df_ref_aligned in aligned_refs:
+    for ref_name, df_ref in refs_list:
         ax.plot(
-            df_ref_aligned["nm"],
-            df_ref_aligned["abs_norm"],
+            df_ref["nm"],
+            df_ref["abs_norm"],
             label=ref_name,
             linestyle="--",
             linewidth=1.4,
@@ -193,7 +182,7 @@ if target_file and reference_files:
         df_target_full["abs_norm"] = normalize_min_max(df_target_full["abs"])
 
         results = []
-        aligned_refs = []
+        refs_plot = []
 
         fig = go.Figure()
         fig.add_trace(
@@ -214,11 +203,10 @@ if target_file and reference_files:
                 )
                 continue
 
-            df_ref_raw, _ = load_data(ref_file, auto_convert_log_eps=True)
-            df_ref_aligned = align_max_wavelength(df_target_full, df_ref_raw)
-            df_ref_aligned["abs_norm"] = normalize_min_max(df_ref_aligned["abs"])
+            df_ref, _ = load_data(ref_file, auto_convert_log_eps=True)
+            df_ref["abs_norm"] = normalize_min_max(df_ref["abs"])
 
-            active_ref = df_ref_aligned[df_ref_aligned["abs_norm"] > threshold_norm]
+            active_ref = df_ref[df_ref["abs_norm"] > threshold_norm]
             if not active_ref.empty:
                 nm_min, nm_max = active_ref["nm"].min(), active_ref["nm"].max()
                 mask_target = (df_target_full["nm"] >= nm_min) & (
@@ -228,8 +216,8 @@ if target_file and reference_files:
 
                 if len(df_target_window) >= 3:
                     f_interp = interp1d(
-                        df_ref_aligned["nm"],
-                        df_ref_aligned["abs_norm"],
+                        df_ref["nm"],
+                        df_ref["abs_norm"],
                         bounds_error=False,
                         fill_value=0,
                     )
@@ -252,12 +240,12 @@ if target_file and reference_files:
                                 "Porcentagem (%)": round(pct_val, 2),
                             }
                         )
-                        aligned_refs.append((ref_file.name, df_ref_aligned))
+                        refs_plot.append((ref_file.name, df_ref))
 
                         fig.add_trace(
                             go.Scatter(
-                                x=df_ref_aligned["nm"],
-                                y=df_ref_aligned["abs_norm"],
+                                x=df_ref["nm"],
+                                y=df_ref["abs_norm"],
                                 name=ref_file.name,
                                 opacity=0.75,
                             )
@@ -285,7 +273,7 @@ if target_file and reference_files:
             st.subheader("Resultados")
             st.dataframe(res_df, use_container_width=True, hide_index=True)
             if not res_df.empty:
-                plot_png = build_single_plot_png(df_target_full, aligned_refs)
+                plot_png = build_single_plot_png(df_target_full, refs_plot)
                 pdf_bytes = generate_pdf(
                     res_df, target_file.name, user_notes, plot_png
                 )
