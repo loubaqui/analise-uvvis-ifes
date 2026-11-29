@@ -29,8 +29,6 @@ def is_log_epsilon_series(series):
     max_val = float(series.max())
     median_val = float(series.median())
     q10_val = float(series.quantile(0.10))
-    # Em log(epsilon) típico de UV-Vis (ex.: 1 a 6), valores não têm linha de base próxima de 0
-    # e ficam dentro de uma faixa de ordens de magnitude compacta.
     return (
         q10_val >= 0.8
         and min_val >= 0.0
@@ -38,6 +36,14 @@ def is_log_epsilon_series(series):
         and 1.5 <= median_val <= 6.5
         and (max_val - min_val) <= 6.5
     )
+
+
+def normalize_min_max(series):
+    s_min = float(series.min())
+    s_max = float(series.max())
+    if s_max - s_min == 0:
+        return series * 0.0
+    return (series - s_min) / (s_max - s_min)
 
 
 def load_data(file, auto_convert_log_eps=False):
@@ -79,15 +85,15 @@ def build_comparison_plot_png(df_target, df_ref, ref_name, r_val):
 
     ax.plot(
         df_target["nm"],
-        df_target["abs"],
-        label="Amostra Alvo",
+        df_target["abs_norm"],
+        label="Amostra Alvo (Norm.)",
         color="black",
         linewidth=1.8,
     )
     ax.plot(
         df_ref["nm"],
-        df_ref["abs"],
-        label=f"Referência: {ref_name}",
+        df_ref["abs_norm"],
+        label=f"Referência: {ref_name} (Norm.)",
         color="#1f77b4",
         linestyle="--",
         linewidth=1.5,
@@ -95,7 +101,7 @@ def build_comparison_plot_png(df_target, df_ref, ref_name, r_val):
 
     ax.set_title(f"Amostra vs. {ref_name} | r = {r_val:.4f}", fontsize=10)
     ax.set_xlabel("Comprimento de onda (nm)", fontsize=9)
-    ax.set_ylabel("Absorbância / Escala Linear", fontsize=9)
+    ax.set_ylabel("Intensidade Normalizada (0 - 1)", fontsize=9)
     ax.grid(True, linestyle=":", alpha=0.5)
     ax.legend(fontsize=8, loc="best")
     plt.tight_layout()
@@ -127,7 +133,7 @@ def generate_pdf(results_df, target_name, user_comments, plot_images):
     pdf.cell(65, 10, "Referencia", border=1, fill=True)
     pdf.cell(40, 10, "Janela (nm)", border=1, fill=True)
     pdf.cell(30, 10, "Correlacao", border=1, fill=True)
-    pdf.cell(35, 10, "Dif. Max", border=1, fill=True)
+    pdf.cell(35, 10, "Dif. Max (Norm)", border=1, fill=True)
     pdf.cell(20, 10, "LogEps", border=1, fill=True)
     pdf.ln()
 
@@ -136,7 +142,7 @@ def generate_pdf(results_df, target_name, user_comments, plot_images):
         pdf.cell(65, 10, str(row["Arquivo"])[:32], border=1)
         pdf.cell(40, 10, str(row["Janela (nm)"]), border=1)
         pdf.cell(30, 10, str(row["Correlação"]), border=1)
-        pdf.cell(35, 10, str(row["Dif. Máx"]), border=1)
+        pdf.cell(35, 10, str(row["Dif. Máx (Norm)"]), border=1)
         pdf.cell(20, 10, str(row["Conv. Log ε"]), border=1)
         pdf.ln()
 
@@ -146,7 +152,7 @@ def generate_pdf(results_df, target_name, user_comments, plot_images):
         pdf.cell(
             190,
             10,
-            "Comparativo Espectral: Amostra vs. Referencia",
+            "Comparativo Espectral Normalizado: Amostra vs. Referencia",
             ln=True,
             align="C",
         )
@@ -185,13 +191,17 @@ target_file = st.sidebar.file_uploader("Amostra Alvo", type=["csv"])
 reference_files = st.sidebar.file_uploader(
     "Referências", type=["csv"], accept_multiple_files=True
 )
-threshold = st.sidebar.slider("Limiar de Atividade", 0.0, 0.1, 0.01)
+threshold_pct = st.sidebar.slider(
+    "Limiar de Atividade (% do pico da referência)", 0, 50, 5
+)
 user_notes = st.sidebar.text_area("Notas do Relatório:")
 
 if target_file and reference_files:
     try:
         target_hash = file_md5(target_file)
         df_target_full, _ = load_data(target_file, auto_convert_log_eps=False)
+        df_target_full["abs_norm"] = normalize_min_max(df_target_full["abs"])
+
         results = []
         plot_images = []
 
@@ -199,7 +209,7 @@ if target_file and reference_files:
         fig.add_trace(
             go.Scatter(
                 x=df_target_full["nm"],
-                y=df_target_full["abs"],
+                y=df_target_full["abs_norm"],
                 name=f"AMOSTRA ({target_file.name})",
                 line=dict(width=3, color="black"),
             )
@@ -215,12 +225,16 @@ if target_file and reference_files:
             df_ref, converted_log_eps = load_data(
                 ref_file, auto_convert_log_eps=True
             )
+            df_ref["abs_norm"] = normalize_min_max(df_ref["abs"])
+
             if converted_log_eps:
                 st.info(
-                    f"🔄 '{ref_file.name}' detectado em log ε e convertido automaticamente para ε = 10^(log ε)."
+                    f"🔄 '{ref_file.name}' convertido de log ε para escala linear e normalizado (0–1)."
                 )
 
-            active_ref = df_ref[df_ref["abs"] > threshold]
+            threshold_norm = threshold_pct / 100.0
+            active_ref = df_ref[df_ref["abs_norm"] > threshold_norm]
+
             if not active_ref.empty:
                 nm_min, nm_max = active_ref["nm"].min(), active_ref["nm"].max()
                 mask_target = (df_target_full["nm"] >= nm_min) & (
@@ -230,21 +244,28 @@ if target_file and reference_files:
 
                 if len(df_target_window) >= 3:
                     f_interp = interp1d(
-                        df_ref["nm"], df_ref["abs"], bounds_error=False, fill_value=0
+                        df_ref["nm"],
+                        df_ref["abs_norm"],
+                        bounds_error=False,
+                        fill_value=0,
                     )
                     abs_ref_aligned = f_interp(df_target_window["nm"])
                     diff_max = float(
                         np.max(
-                            np.abs(df_target_window["abs"].values - abs_ref_aligned)
+                            np.abs(
+                                df_target_window["abs_norm"].values - abs_ref_aligned
+                            )
                         )
                     )
 
                     if (
-                        np.std(df_target_window["abs"]) > 0
+                        np.std(df_target_window["abs_norm"]) > 0
                         and np.std(abs_ref_aligned) > 0
                     ):
                         correlation = float(
-                            np.corrcoef(df_target_window["abs"], abs_ref_aligned)[0, 1]
+                            np.corrcoef(
+                                df_target_window["abs_norm"], abs_ref_aligned
+                            )[0, 1]
                         )
                     else:
                         correlation = np.nan
@@ -256,7 +277,7 @@ if target_file and reference_files:
                             "Correlação": round(correlation, 4)
                             if not np.isnan(correlation)
                             else None,
-                            "Dif. Máx": round(diff_max, 4),
+                            "Dif. Máx (Norm)": round(diff_max, 4),
                             "Conv. Log ε": "Sim" if converted_log_eps else "Não",
                         }
                     )
@@ -273,10 +294,10 @@ if target_file and reference_files:
                     fig.add_trace(
                         go.Scatter(
                             x=df_ref["nm"],
-                            y=df_ref["abs"],
+                            y=df_ref["abs_norm"],
                             name=f"Ref: {ref_file.name}"
                             + (" (10^log ε)" if converted_log_eps else ""),
-                            opacity=0.6,
+                            opacity=0.65,
                         )
                     )
 
@@ -291,14 +312,16 @@ if target_file and reference_files:
                     "Arquivo",
                     "Janela (nm)",
                     "Correlação",
-                    "Dif. Máx",
+                    "Dif. Máx (Norm)",
                     "Conv. Log ε",
                 ]
             )
 
         with col1:
             fig.update_layout(
-                xaxis_title="nm", yaxis_title="Abs / Escala Linear", hovermode="x unified"
+                xaxis_title="nm",
+                yaxis_title="Intensidade Normalizada (0 - 1)",
+                hovermode="x unified",
             )
             st.plotly_chart(fig, use_container_width=True)
 
