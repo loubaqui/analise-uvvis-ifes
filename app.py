@@ -22,7 +22,25 @@ def file_md5(file):
     return h
 
 
-def load_data(file):
+def is_log_epsilon_series(series):
+    if series.empty:
+        return False
+    min_val = float(series.min())
+    max_val = float(series.max())
+    median_val = float(series.median())
+    q10_val = float(series.quantile(0.10))
+    # Em log(epsilon) típico de UV-Vis (ex.: 1 a 6), valores não têm linha de base próxima de 0
+    # e ficam dentro de uma faixa de ordens de magnitude compacta.
+    return (
+        q10_val >= 0.8
+        and min_val >= 0.0
+        and max_val <= 7.5
+        and 1.5 <= median_val <= 6.5
+        and (max_val - min_val) <= 6.5
+    )
+
+
+def load_data(file, auto_convert_log_eps=False):
     try:
         file.seek(0)
         content = file.read()
@@ -45,7 +63,13 @@ def load_data(file):
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
         df = df.dropna().sort_values(by="nm").reset_index(drop=True)
-        return df
+
+        converted_log_eps = False
+        if auto_convert_log_eps and is_log_epsilon_series(df["abs"]):
+            df["abs"] = np.power(10.0, df["abs"])
+            converted_log_eps = True
+
+        return df, converted_log_eps
     except Exception as e:
         raise Exception(f"Erro ao processar {file.name}: {e}")
 
@@ -71,7 +95,7 @@ def build_comparison_plot_png(df_target, df_ref, ref_name, r_val):
 
     ax.set_title(f"Amostra vs. {ref_name} | r = {r_val:.4f}", fontsize=10)
     ax.set_xlabel("Comprimento de onda (nm)", fontsize=9)
-    ax.set_ylabel("Absorbância (Abs)", fontsize=9)
+    ax.set_ylabel("Absorbância / Escala Linear", fontsize=9)
     ax.grid(True, linestyle=":", alpha=0.5)
     ax.legend(fontsize=8, loc="best")
     plt.tight_layout()
@@ -100,18 +124,20 @@ def generate_pdf(results_df, target_name, user_comments, plot_images):
 
     pdf.set_font("Arial", "B", 11)
     pdf.set_fill_color(230, 230, 230)
-    pdf.cell(70, 10, "Referencia", border=1, fill=True)
-    pdf.cell(45, 10, "Janela (nm)", border=1, fill=True)
-    pdf.cell(35, 10, "Correlacao (r)", border=1, fill=True)
-    pdf.cell(40, 10, "Dif. Max (Abs)", border=1, fill=True)
+    pdf.cell(65, 10, "Referencia", border=1, fill=True)
+    pdf.cell(40, 10, "Janela (nm)", border=1, fill=True)
+    pdf.cell(30, 10, "Correlacao", border=1, fill=True)
+    pdf.cell(35, 10, "Dif. Max", border=1, fill=True)
+    pdf.cell(20, 10, "LogEps", border=1, fill=True)
     pdf.ln()
 
     pdf.set_font("Arial", size=10)
     for _, row in results_df.iterrows():
-        pdf.cell(70, 10, str(row["Arquivo"])[:35], border=1)
-        pdf.cell(45, 10, str(row["Janela (nm)"]), border=1)
-        pdf.cell(35, 10, str(row["Correlação"]), border=1)
-        pdf.cell(40, 10, str(row["Dif. Máx (Abs)"]), border=1)
+        pdf.cell(65, 10, str(row["Arquivo"])[:32], border=1)
+        pdf.cell(40, 10, str(row["Janela (nm)"]), border=1)
+        pdf.cell(30, 10, str(row["Correlação"]), border=1)
+        pdf.cell(35, 10, str(row["Dif. Máx"]), border=1)
+        pdf.cell(20, 10, str(row["Conv. Log ε"]), border=1)
         pdf.ln()
 
     if plot_images:
@@ -165,7 +191,7 @@ user_notes = st.sidebar.text_area("Notas do Relatório:")
 if target_file and reference_files:
     try:
         target_hash = file_md5(target_file)
-        df_target_full = load_data(target_file)
+        df_target_full, _ = load_data(target_file, auto_convert_log_eps=False)
         results = []
         plot_images = []
 
@@ -186,7 +212,14 @@ if target_file and reference_files:
                 )
                 continue
 
-            df_ref = load_data(ref_file)
+            df_ref, converted_log_eps = load_data(
+                ref_file, auto_convert_log_eps=True
+            )
+            if converted_log_eps:
+                st.info(
+                    f"🔄 '{ref_file.name}' detectado em log ε e convertido automaticamente para ε = 10^(log ε)."
+                )
+
             active_ref = df_ref[df_ref["abs"] > threshold]
             if not active_ref.empty:
                 nm_min, nm_max = active_ref["nm"].min(), active_ref["nm"].max()
@@ -223,7 +256,8 @@ if target_file and reference_files:
                             "Correlação": round(correlation, 4)
                             if not np.isnan(correlation)
                             else None,
-                            "Dif. Máx (Abs)": round(diff_max, 5),
+                            "Dif. Máx": round(diff_max, 4),
+                            "Conv. Log ε": "Sim" if converted_log_eps else "Não",
                         }
                     )
 
@@ -240,7 +274,8 @@ if target_file and reference_files:
                         go.Scatter(
                             x=df_ref["nm"],
                             y=df_ref["abs"],
-                            name=f"Ref: {ref_file.name}",
+                            name=f"Ref: {ref_file.name}"
+                            + (" (10^log ε)" if converted_log_eps else ""),
                             opacity=0.6,
                         )
                     )
@@ -252,11 +287,19 @@ if target_file and reference_files:
             )
         else:
             res_df = pd.DataFrame(
-                columns=["Arquivo", "Janela (nm)", "Correlação", "Dif. Máx (Abs)"]
+                columns=[
+                    "Arquivo",
+                    "Janela (nm)",
+                    "Correlação",
+                    "Dif. Máx",
+                    "Conv. Log ε",
+                ]
             )
 
         with col1:
-            fig.update_layout(xaxis_title="nm", yaxis_title="Abs", hovermode="x unified")
+            fig.update_layout(
+                xaxis_title="nm", yaxis_title="Abs / Escala Linear", hovermode="x unified"
+            )
             st.plotly_chart(fig, use_container_width=True)
 
         with col2:
