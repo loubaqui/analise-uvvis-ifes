@@ -80,28 +80,40 @@ def load_data(file, auto_convert_log_eps=False):
         raise Exception(f"Erro ao processar {file.name}: {e}")
 
 
-def build_comparison_plot_png(df_target, df_ref, ref_name, r_val):
+def align_max_wavelength(df_target, df_ref):
+    # Desloca o comprimento de onda da referência para que seu valor máximo coincida
+    # com o comprimento de onda máximo da amostra alvo.
+    nm_target_max = float(df_target["nm"].max())
+    nm_ref_max = float(df_ref["nm"].max())
+    shift = nm_target_max - nm_ref_max
+    df_ref_shifted = df_ref.copy()
+    df_ref_shifted["nm"] = df_ref_shifted["nm"] + shift
+    return df_ref_shifted
+
+
+def build_single_plot_png(df_target, aligned_refs):
     fig, ax = plt.subplots(figsize=(7.5, 3.6), dpi=150)
 
     ax.plot(
         df_target["nm"],
         df_target["abs_norm"],
-        label="Amostra Alvo (Norm.)",
+        label="Amostra",
         color="black",
         linewidth=1.8,
     )
-    ax.plot(
-        df_ref["nm"],
-        df_ref["abs_norm"],
-        label=f"Referência: {ref_name} (Norm.)",
-        color="#1f77b4",
-        linestyle="--",
-        linewidth=1.5,
-    )
 
-    ax.set_title(f"Amostra vs. {ref_name} | r = {r_val:.4f}", fontsize=10)
+    for ref_name, df_ref_aligned in aligned_refs:
+        ax.plot(
+            df_ref_aligned["nm"],
+            df_ref_aligned["abs_norm"],
+            label=ref_name,
+            linestyle="--",
+            linewidth=1.4,
+        )
+
+    ax.set_title("Comparativo Espectral", fontsize=10)
     ax.set_xlabel("Comprimento de onda (nm)", fontsize=9)
-    ax.set_ylabel("Intensidade Normalizada (0 - 1)", fontsize=9)
+    ax.set_ylabel("Intensidade Normalizada", fontsize=9)
     ax.grid(True, linestyle=":", alpha=0.5)
     ax.legend(fontsize=8, loc="best")
     plt.tight_layout()
@@ -113,75 +125,53 @@ def build_comparison_plot_png(df_target, df_ref, ref_name, r_val):
     return buf.getvalue()
 
 
-def generate_pdf(results_df, target_name, user_comments, plot_images):
+def generate_pdf(results_df, target_name, user_comments, plot_png):
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.add_page()
 
-    pdf.set_font("Arial", "B", 16)
-    pdf.cell(190, 10, "IFES - Instituto Federal do Espirito Santo", ln=True, align="C")
-    pdf.set_font("Arial", "I", 12)
-    pdf.cell(190, 10, "Relatorio de Analise Espectroscopica UV-Vis", ln=True, align="C")
+    pdf.set_font("Arial", "B", 15)
+    pdf.cell(190, 9, "IFES - Relatorio UV-Vis", ln=True, align="C")
     pdf.set_font("Arial", size=10)
-    pdf.ln(6)
-    pdf.cell(100, 7, f"Data: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}", ln=True)
-    pdf.cell(100, 7, f"Amostra: {target_name}", ln=True)
-    pdf.ln(6)
+    pdf.ln(4)
+    pdf.cell(190, 6, f"Amostra: {target_name}", ln=True)
+    pdf.ln(4)
 
-    pdf.set_font("Arial", "B", 11)
+    pdf.set_font("Arial", "B", 10)
     pdf.set_fill_color(230, 230, 230)
-    pdf.cell(65, 10, "Referencia", border=1, fill=True)
-    pdf.cell(40, 10, "Janela (nm)", border=1, fill=True)
-    pdf.cell(30, 10, "Correlacao", border=1, fill=True)
-    pdf.cell(35, 10, "Dif. Max (Norm)", border=1, fill=True)
-    pdf.cell(20, 10, "LogEps", border=1, fill=True)
+    pdf.cell(90, 8, "Amostra / Referencia", border=1, fill=True)
+    pdf.cell(50, 8, "Correlacao (r)", border=1, fill=True)
+    pdf.cell(50, 8, "Porcentagem (%)", border=1, fill=True)
     pdf.ln()
 
     pdf.set_font("Arial", size=10)
     for _, row in results_df.iterrows():
-        pdf.cell(65, 10, str(row["Arquivo"])[:32], border=1)
-        pdf.cell(40, 10, str(row["Janela (nm)"]), border=1)
-        pdf.cell(30, 10, str(row["Correlação"]), border=1)
-        pdf.cell(35, 10, str(row["Dif. Máx (Norm)"]), border=1)
-        pdf.cell(20, 10, str(row["Conv. Log ε"]), border=1)
+        pdf.cell(90, 8, str(row["Amostra"])[:45], border=1)
+        pdf.cell(50, 8, str(row["Correlação (r)"]), border=1)
+        pdf.cell(50, 8, str(row["Porcentagem (%)"]), border=1)
         pdf.ln()
 
-    if plot_images:
-        pdf.ln(8)
-        pdf.set_font("Arial", "B", 12)
-        pdf.cell(
-            190,
-            10,
-            "Comparativo Espectral Normalizado: Amostra vs. Referencia",
-            ln=True,
-            align="C",
-        )
-        pdf.ln(2)
+    if plot_png:
+        pdf.ln(6)
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp:
+            tmp.write(plot_png)
+            tmp_path = tmp.name
 
-        for img_bytes in plot_images:
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp:
-                tmp.write(img_bytes)
-                tmp_path = tmp.name
-
-            try:
-                if pdf.get_y() > 195:
-                    pdf.add_page()
-                pdf.image(tmp_path, x=15, w=180)
-                pdf.ln(4)
-            finally:
-                if os.path.exists(tmp_path):
-                    os.remove(tmp_path)
+        try:
+            if pdf.get_y() > 185:
+                pdf.add_page()
+            pdf.image(tmp_path, x=15, w=180)
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
 
     if user_comments:
         pdf.ln(6)
-        pdf.set_font("Arial", "B", 12)
-        pdf.cell(190, 10, "Conclusoes:", ln=True)
-        pdf.set_font("Arial", size=11)
-        pdf.multi_cell(190, 8, user_comments)
+        pdf.set_font("Arial", "B", 11)
+        pdf.cell(190, 8, "Notas:", ln=True)
+        pdf.set_font("Arial", size=10)
+        pdf.multi_cell(190, 7, user_comments)
 
-    pdf.ln(10)
-    pdf.set_font("Arial", "B", 10)
-    pdf.cell(190, 10, "Instituicao: IFES", align="C", ln=True)
     return bytes(pdf.output())
 
 
@@ -203,17 +193,19 @@ if target_file and reference_files:
         df_target_full["abs_norm"] = normalize_min_max(df_target_full["abs"])
 
         results = []
-        plot_images = []
+        aligned_refs = []
 
         fig = go.Figure()
         fig.add_trace(
             go.Scatter(
                 x=df_target_full["nm"],
                 y=df_target_full["abs_norm"],
-                name=f"AMOSTRA ({target_file.name})",
+                name=f"Amostra ({target_file.name})",
                 line=dict(width=3, color="black"),
             )
         )
+
+        threshold_norm = threshold_pct / 100.0
 
         for ref_file in reference_files:
             if file_md5(ref_file) == target_hash:
@@ -222,19 +214,11 @@ if target_file and reference_files:
                 )
                 continue
 
-            df_ref, converted_log_eps = load_data(
-                ref_file, auto_convert_log_eps=True
-            )
-            df_ref["abs_norm"] = normalize_min_max(df_ref["abs"])
+            df_ref_raw, _ = load_data(ref_file, auto_convert_log_eps=True)
+            df_ref_aligned = align_max_wavelength(df_target_full, df_ref_raw)
+            df_ref_aligned["abs_norm"] = normalize_min_max(df_ref_aligned["abs"])
 
-            if converted_log_eps:
-                st.info(
-                    f"🔄 '{ref_file.name}' convertido de log ε para escala linear e normalizado (0–1)."
-                )
-
-            threshold_norm = threshold_pct / 100.0
-            active_ref = df_ref[df_ref["abs_norm"] > threshold_norm]
-
+            active_ref = df_ref_aligned[df_ref_aligned["abs_norm"] > threshold_norm]
             if not active_ref.empty:
                 nm_min, nm_max = active_ref["nm"].min(), active_ref["nm"].max()
                 mask_target = (df_target_full["nm"] >= nm_min) & (
@@ -244,77 +228,49 @@ if target_file and reference_files:
 
                 if len(df_target_window) >= 3:
                     f_interp = interp1d(
-                        df_ref["nm"],
-                        df_ref["abs_norm"],
+                        df_ref_aligned["nm"],
+                        df_ref_aligned["abs_norm"],
                         bounds_error=False,
                         fill_value=0,
                     )
-                    abs_ref_aligned = f_interp(df_target_window["nm"])
-                    diff_max = float(
-                        np.max(
-                            np.abs(
-                                df_target_window["abs_norm"].values - abs_ref_aligned
-                            )
-                        )
-                    )
+                    abs_ref_interp = f_interp(df_target_window["nm"])
 
                     if (
                         np.std(df_target_window["abs_norm"]) > 0
-                        and np.std(abs_ref_aligned) > 0
+                        and np.std(abs_ref_interp) > 0
                     ):
-                        correlation = float(
-                            np.corrcoef(
-                                df_target_window["abs_norm"], abs_ref_aligned
-                            )[0, 1]
+                        r_val = float(
+                            np.corrcoef(df_target_window["abs_norm"], abs_ref_interp)[
+                                0, 1
+                            ]
                         )
-                    else:
-                        correlation = np.nan
-
-                    results.append(
-                        {
-                            "Arquivo": ref_file.name,
-                            "Janela (nm)": f"{int(nm_min)}-{int(nm_max)}",
-                            "Correlação": round(correlation, 4)
-                            if not np.isnan(correlation)
-                            else None,
-                            "Dif. Máx (Norm)": round(diff_max, 4),
-                            "Conv. Log ε": "Sim" if converted_log_eps else "Não",
-                        }
-                    )
-
-                    if not np.isnan(correlation):
-                        img_png = build_comparison_plot_png(
-                            df_target_full,
-                            df_ref,
-                            ref_file.name,
-                            correlation,
+                        pct_val = max(0.0, min(100.0, r_val * 100.0))
+                        results.append(
+                            {
+                                "Amostra": ref_file.name,
+                                "Correlação (r)": round(r_val, 4),
+                                "Porcentagem (%)": round(pct_val, 2),
+                            }
                         )
-                        plot_images.append(img_png)
+                        aligned_refs.append((ref_file.name, df_ref_aligned))
 
-                    fig.add_trace(
-                        go.Scatter(
-                            x=df_ref["nm"],
-                            y=df_ref["abs_norm"],
-                            name=f"Ref: {ref_file.name}"
-                            + (" (10^log ε)" if converted_log_eps else ""),
-                            opacity=0.65,
+                        fig.add_trace(
+                            go.Scatter(
+                                x=df_ref_aligned["nm"],
+                                y=df_ref_aligned["abs_norm"],
+                                name=ref_file.name,
+                                opacity=0.75,
+                            )
                         )
-                    )
 
         col1, col2 = st.columns([2, 1])
         if results:
             res_df = pd.DataFrame(results).sort_values(
-                by="Correlação", ascending=False, na_position="last"
+                by="Correlação (r)", ascending=False
             )
         else:
             res_df = pd.DataFrame(
-                columns=[
-                    "Arquivo",
-                    "Janela (nm)",
-                    "Correlação",
-                    "Dif. Máx (Norm)",
-                    "Conv. Log ε",
-                ]
+                columns=["Amostra", "Correlação (r)", "Porcentagem (%)"]
             )
 
         with col1:
@@ -329,8 +285,9 @@ if target_file and reference_files:
             st.subheader("Resultados")
             st.dataframe(res_df, use_container_width=True, hide_index=True)
             if not res_df.empty:
+                plot_png = build_single_plot_png(df_target_full, aligned_refs)
                 pdf_bytes = generate_pdf(
-                    res_df, target_file.name, user_notes, plot_images
+                    res_df, target_file.name, user_notes, plot_png
                 )
                 st.download_button(
                     "Baixar Relatório IFES (PDF)",
